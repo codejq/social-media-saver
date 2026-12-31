@@ -1,11 +1,26 @@
 import { BaseExtractor } from './base-extractor';
-import type { PlatformType, AuthorInfo, MediaItem, ContentFormats } from '@/types';
+import type { PlatformType, AuthorInfo, MediaItem, ContentFormats, PostMetadata } from '@/types';
 import DOMPurify from 'dompurify';
 
 /**
- * Facebook content extractor
- * Note: Facebook frequently changes their DOM structure, so selectors may need updates
+ * Facebook content extractor.
+ *
+ * Facebook has two layouts that matter here (checked on the live site, 31 Dec 2026):
+ *
+ * - Posts (feed, profile, single post): Facebook marks the parts of a post with
+ *   data-ad-rendering-role: profile_name, story_message, like_button, comment_button,
+ *   share_button. These don't depend on the language, unlike aria-labels ("Like" became
+ *   "React with Like to <name>"). Likes on comments don't have the marker. Each post is
+ *   a div[aria-posinset]; it is emptied while far off screen and filled again later.
+ * - Reels (/reel/<id>): none of those markers. A [data-video-id] element, and next to it
+ *   a narrow column of round buttons. The next reel is already on the page.
  */
+const role = (name: string) => `[data-ad-rendering-role="${name}"]`;
+
+const POST_LINK = /\/posts\/|\/permalink\.php|story_fbid=|\/videos\/|\/reel\/\d|\/watch\/?\?v=|\/permalink\/|pfbid/i;
+const PHOTO_LINK = /\/photo(\.php)?\/?\?(.*&)?fbid=|\/photos\//i;
+const SEE_MORE = ['see more', 'عرض المزيد', 'المزيد', 'voir plus', 'mehr anzeigen', 'ver más', 'ver mais', 'devamını gör', 'lihat selengkapnya', 'और देखें'];
+
 export class FacebookExtractor extends BaseExtractor {
   get platformName(): PlatformType {
     return 'facebook';
@@ -13,230 +28,232 @@ export class FacebookExtractor extends BaseExtractor {
 
   get selectors(): Record<string, string> {
     return {
-      // Post containers - multiple fallback selectors
-      post: '[role="article"], [data-pagelet^="FeedUnit"], [data-pagelet*="FeedUnit"]',
-      postText: '[data-ad-preview="message"], [data-ad-comet-preview="message"], [dir="auto"]',
-
-      // Author info
-      author: 'h4 a[href], strong > a[href], a[role="link"] strong, span[dir="auto"] a strong',
-      authorLink: 'h4 a[href], a[role="link"][tabindex="0"], a[href*="facebook.com/"][role="link"]',
-      authorAvatar: 'svg image, img[alt]',
-
-      // Timestamp
-      timestamp: 'abbr[data-utime], a[href*="/posts/"] span, time, a[role="link"] span[id]',
-
-      // Media
-      image: 'img[src*="fbcdn"], img[data-visualcompletion="media-vc-image"]',
-      video: 'video, [data-video-id] video',
-
-      // Engagement
-      likes: '[aria-label*="reaction"], [aria-label*="like"], [aria-label*="Like"]',
-      comments: '[aria-label*="comment"], [aria-label*="Comment"]',
-      shares: '[aria-label*="share"], [aria-label*="Share"]',
-
-      // Permalink
-      permalink: 'a[href*="/posts/"], a[href*="/photo"], a[href*="/video"], a[href*="/permalink/"]',
-
-      // Action buttons area (Like, Comment, Share row)
-      actionButtons: '[role="button"][tabindex="0"]',
+      post: '[aria-posinset], [data-video-id]',
+      postText: `${role('story_message')}, [data-ad-preview="message"], [data-ad-comet-preview="message"], [dir="auto"]`,
     };
   }
 
+  // ==================== Finding posts ====================
+
   detectPosts(): HTMLElement[] {
-    const posts: HTMLElement[] = [];
-    const seen = new Set<HTMLElement>();
+    const posts = new Set<HTMLElement>();
 
-    // Strategy 0: Find posts via the "Actions for this post" 3-dot menu.
-    // On profile timelines Facebook wraps comments (not posts) in role="article",
-    // so the menu button is the most reliable post anchor.
-    const postMenus = document.querySelectorAll<HTMLElement>('[aria-label="Actions for this post"]');
-    if (postMenus.length > 0) {
-      console.log(`[FacebookExtractor] Found ${postMenus.length} "Actions for this post" menus`);
-      postMenus.forEach((menu) => {
-        // Walk up to the smallest ancestor that contains exactly this one menu
-        let cur: HTMLElement | null = menu.parentElement;
-        while (cur) {
-          const count = cur.querySelectorAll('[aria-label="Actions for this post"]').length;
-          if (count === 1) {
-            // Basic validation: must have post text and a Like button
-            const hasDirAuto = cur.querySelector('[dir="auto"]') !== null;
-            const hasLike = cur.querySelector('[aria-label="Like"]') !== null;
-            if (hasDirAuto && hasLike && !seen.has(cur)) {
-              posts.push(cur);
-              seen.add(cur);
-            }
-            break;
-          }
-          cur = cur.parentElement;
-        }
-      });
-      if (posts.length > 0) {
-        console.log(`[FacebookExtractor] Found ${posts.length} posts via "Actions for this post"`);
-        return posts;
-      }
-    }
-
-    // Strategy 1: Find posts via role="article" (works on some Facebook pages)
-    const articles = document.querySelectorAll<HTMLElement>('[role="article"]');
-    console.log(`[FacebookExtractor] Found ${articles.length} elements with role="article"`);
-
-    articles.forEach((el) => {
-      // Skip loading placeholders
-      if (el.querySelector('[data-visualcompletion="loading-state"]')) {
-        console.log('[FacebookExtractor] Skipping loading placeholder');
-        return;
-      }
-      if (this.isValidPost(el) && !seen.has(el)) {
-        posts.push(el);
-        seen.add(el);
-      }
+    document.querySelectorAll<HTMLElement>(role('like_button')).forEach((like) => {
+      const row = this.actionRow(like);
+      const post = row && this.postAround(row);
+      if (post) posts.add(post);
     });
 
-    // Strategy 2: Find posts by locating Like buttons and traversing up
-    if (posts.length === 0) {
-      console.log('[FacebookExtractor] Trying to find posts via Like buttons...');
-      const likeButtons = document.querySelectorAll<HTMLElement>('[aria-label="Like"]');
-      console.log(`[FacebookExtractor] Found ${likeButtons.length} Like buttons`);
-
-      likeButtons.forEach((likeBtn) => {
-        // Traverse up the DOM to find the post container
-        // The post container is typically 8-15 levels up from the Like button
-        let current = likeBtn.parentElement;
-        let levelsUp = 0;
-        const maxLevels = 20;
-
-        while (current && levelsUp < maxLevels) {
-          // Check if this looks like a post container
-          if (this.isValidPost(current as HTMLElement) && !seen.has(current as HTMLElement)) {
-            posts.push(current as HTMLElement);
-            seen.add(current as HTMLElement);
-            console.log(`[FacebookExtractor] Found post container ${levelsUp} levels up from Like button`);
-            break;
-          }
-          current = current.parentElement;
-          levelsUp++;
-        }
+    if (this.onReelPage()) {
+      document.querySelectorAll<HTMLElement>('[data-video-id]').forEach((video) => {
+        if (video.closest('[aria-posinset]')) return;
+        const reel = this.reelAround(video);
+        if (reel) posts.add(reel);
       });
     }
 
-    // Strategy 3: Fallback - FeedUnit pagelets
-    if (posts.length === 0) {
-      const feedUnits = document.querySelectorAll<HTMLElement>('[data-pagelet*="FeedUnit"]');
-      console.log(`[FacebookExtractor] Found ${feedUnits.length} FeedUnit elements`);
-      feedUnits.forEach((el) => {
-        if (this.isValidPost(el) && !seen.has(el)) {
-          posts.push(el);
-          seen.add(el);
+    return [...posts];
+  }
+
+  private onReelPage(): boolean {
+    return /^\/reel(\/|$)/.test(window.location.pathname);
+  }
+
+  /** The smallest element around a Like button that also holds Comment or Share. */
+  private actionRow(like: Element): HTMLElement | null {
+    const others = `${role('comment_button')}, ${role('share_button')}`;
+    let el = like.parentElement;
+    for (let i = 0; el && i < 12; i++, el = el.parentElement) {
+      if (el.querySelector(others)) return el;
+    }
+    return null;
+  }
+
+  private postAround(row: HTMLElement): HTMLElement | null {
+    const known = row.closest<HTMLElement>('[aria-posinset], [role="dialog"]');
+    if (known) return known;
+    // A post on its own page has no wrapper: go up to the part that has the author too.
+    let el = row.parentElement;
+    while (el && el !== document.body) {
+      if (el.querySelector(role('profile_name'))) return el;
+      el = el.parentElement;
+    }
+    return null;
+  }
+
+  /** The smallest element around a reel's video that has its button column, and no other reel. */
+  private reelAround(video: HTMLElement): HTMLElement | null {
+    let el = video.parentElement;
+    while (el && el !== document.body) {
+      if (el.querySelectorAll('[data-video-id]').length > 1) return null;
+      if (this.reelColumn(el)) return el;
+      el = el.parentElement;
+    }
+    return null;
+  }
+
+  private reelColumn(reel: HTMLElement): HTMLElement | null {
+    for (const button of reel.querySelectorAll('[role="button"]')) {
+      let el = button.parentElement;
+      for (let i = 0; el && el !== reel && i < 5; i++, el = el.parentElement) {
+        if (
+          this.buttonCells(el).length >= 3 &&
+          el.offsetWidth <= 120 &&
+          getComputedStyle(el).flexDirection === 'column'
+        ) {
+          return el;
         }
-      });
+      }
     }
+    return null;
+  }
 
-    // Log final result
-    console.log(`[FacebookExtractor] Total valid posts found: ${posts.length}`);
+  private buttonCells(column: HTMLElement): HTMLElement[] {
+    return ([...column.children] as HTMLElement[]).filter((c) => c.querySelector('[role="button"]'));
+  }
 
-    if (posts.length === 0) {
-      console.log('[FacebookExtractor] No posts found. Current page URL:', window.location.href);
-      console.log('[FacebookExtractor] Debug info:');
-      console.log(`  - Total Like buttons: ${document.querySelectorAll('[aria-label="Like"]').length}`);
-      console.log(`  - Total role="article": ${document.querySelectorAll('[role="article"]').length}`);
-      console.log(`  - Total FeedUnits: ${document.querySelectorAll('[data-pagelet*="FeedUnit"]').length}`);
+  private postRow(post: HTMLElement): HTMLElement | null {
+    const like = post.querySelector(role('like_button'));
+    return like && this.actionRow(like);
+  }
+
+  findButtonInjectionPoint(postElement: HTMLElement): HTMLElement | null {
+    return this.postRow(postElement) || (this.onReelPage() ? this.reelColumn(postElement) : null);
+  }
+
+  /** After Share in a post's row; above "More options" in a reel's column. */
+  protected placeButton(point: HTMLElement, button: HTMLElement): void {
+    const last =
+      point.querySelector(role('share_button')) || point.querySelector(role('comment_button'));
+    if (last) {
+      const cell = [...point.children].find((c) => c.contains(last));
+      point.insertBefore(button, cell ? cell.nextSibling : null);
+      return;
     }
+    const cells = this.buttonCells(point);
+    point.insertBefore(button, cells.length > 3 ? cells[cells.length - 1] : null);
+  }
 
-    return posts;
+  // ==================== Reading a post ====================
+
+  /** Comments are articles inside the post. The post's own article has the author's name. */
+  private inComment(post: HTMLElement, node: Element): boolean {
+    const article = node.closest('[role="article"]');
+    return !!(
+      article &&
+      article !== post &&
+      post.contains(article) &&
+      !article.querySelector(role('profile_name'))
+    );
+  }
+
+  protected async preparePost(post: HTMLElement): Promise<void> {
+    await this.revealLinks(post);
+
+    for (const button of post.querySelectorAll<HTMLElement>('[role="button"]')) {
+      const text = (button.textContent || '').trim().toLowerCase().replace(/^[.…\s]+|[.…\s]+$/g, '');
+      if (SEE_MORE.includes(text) && !this.inComment(post, button)) {
+        button.click();
+        await new Promise((r) => setTimeout(r, 300));
+        break;
+      }
+    }
+  }
+
+  /**
+   * Facebook gives a post's date link its real address only when the mouse is over it.
+   * Before that it is "#", or a profile address ending in "#...".
+   */
+  private async revealLinks(post: HTMLElement): Promise<void> {
+    const isHidden = (a: HTMLAnchorElement) => {
+      const href = a.getAttribute('href') || '#';
+      return href.includes('#') && !POST_LINK.test(href) && !PHOTO_LINK.test(href);
+    };
+    const hidden = [...post.querySelectorAll('a')]
+      .filter((a) => isHidden(a) && !this.inComment(post, a))
+      .slice(0, 8);
+    if (hidden.length === 0) return;
+
+    hidden.forEach((a) => {
+      ['pointerover', 'mouseover', 'mouseenter'].forEach((type) =>
+        a.dispatchEvent(new MouseEvent(type, { bubbles: type !== 'mouseenter' }))
+      );
+      a.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    });
+    const until = Date.now() + 1500;
+    do {
+      await new Promise((r) => setTimeout(r, 100));
+    } while (Date.now() < until && !this.findPostLink(post));
+    hidden.forEach((a) => a.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })));
+  }
+
+  private cleanLink(href: string): string {
+    const url = new URL(href, window.location.href);
+    const clean = new URL(url.pathname, url.origin);
+    ['story_fbid', 'id', 'v', 'fbid', 'set'].forEach((key) => {
+      const value = url.searchParams.get(key);
+      if (value) clean.searchParams.set(key, value);
+    });
+    return clean.toString();
+  }
+
+  private findPostLink(post: HTMLElement): string | null {
+    let photo: string | null = null;
+    for (const a of post.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+      if (this.inComment(post, a)) continue;
+      const href = a.getAttribute('href') || '';
+      if (!/^\/|^https:\/\/([\w-]+\.)?facebook\.com\//.test(href)) continue;
+      if (POST_LINK.test(href)) return this.cleanLink(href);
+      if (!photo && PHOTO_LINK.test(href)) photo = this.cleanLink(href);
+    }
+    return photo;
+  }
+
+  getPermalink(postElement: HTMLElement): string {
+    if (!this.postRow(postElement)) {
+      const id = postElement.querySelector<HTMLElement>('[data-video-id]')?.dataset.videoId;
+      if (id) return `https://www.facebook.com/reel/${id}`;
+    }
+    const here = window.location.href;
+    return this.findPostLink(postElement) || (POST_LINK.test(here) ? this.cleanLink(here) : here);
+  }
+
+  /** From the post's address, with its numbers: /photo/?fbid=1 and /photo/?fbid=2 differ. */
+  getPostId(postElement: HTMLElement): string {
+    const link = this.getPermalink(postElement);
+    if (POST_LINK.test(link) || PHOTO_LINK.test(link)) {
+      const url = new URL(link);
+      const ids = ['story_fbid', 'fbid', 'v'].map((k) => url.searchParams.get(k)).filter(Boolean);
+      return ['facebook' + url.pathname.replace(/\//g, '-').replace(/-$/, ''), ...ids].join('-');
+    }
+    return `facebook-${this.hashString(this.extractTextContent(postElement).text.slice(0, 200))}`;
   }
 
   extractAuthor(postElement: HTMLElement): AuthorInfo {
-    // Try multiple selectors for author name
-    const authorSelectors = [
-      'h4 a[href]',
-      'strong a[href]',
-      'a[role="link"] strong',
-      'span[dir="auto"] a[role="link"]',
-      'a[href*="/user/"]',
-      'a[href*="/profile.php"]',
+    const links = [
+      ...postElement.querySelectorAll<HTMLAnchorElement>(`${role('profile_name')} a[href]`),
+      ...postElement.querySelectorAll<HTMLAnchorElement>('h2 a[href], h3 a[href], h4 a[href]'),
+      ...postElement.querySelectorAll<HTMLAnchorElement>('a[href]'),
     ];
+    const link = links.find((a) => a.textContent?.trim() && !this.inComment(postElement, a));
+    const name =
+      link?.textContent?.trim() ||
+      postElement.querySelector(role('profile_name'))?.textContent?.trim() ||
+      'Unknown';
 
-    let name = 'Unknown';
     let profileUrl = '';
-
-    for (const selector of authorSelectors) {
-      const authorEl = postElement.querySelector<HTMLAnchorElement>(selector);
-      if (authorEl) {
-        name = authorEl.textContent?.trim() || name;
-        profileUrl = authorEl.href || '';
-        if (name !== 'Unknown' && name.length > 0) break;
-      }
-    }
-
-    // Clean tracking params from URL
-    if (profileUrl) {
-      try {
-        const url = new URL(profileUrl);
-        url.search = '';
-        profileUrl = url.toString();
-      } catch {}
-    }
-
-    // Extract username from URL
     let username: string | undefined;
-    if (profileUrl) {
-      const match = profileUrl.match(/facebook\.com\/(?:profile\.php\?id=)?([^/?]+)/);
-      if (match) {
-        username = match[1];
-      }
+    if (link) {
+      const url = new URL(link.href);
+      const id = url.pathname === '/profile.php' ? url.searchParams.get('id') : null;
+      profileUrl = url.origin + url.pathname + (id ? `?id=${id}` : '');
+      username = id || url.pathname.split('/').filter(Boolean).pop();
     }
 
-    // Get avatar — Facebook profile pics are typically small images near the
-    // author link, inside an SVG <image> or a small <img> in the header area.
-    let avatarUrl: string | undefined;
-
-    // Strategy 1: SVG <image> element (common Facebook avatar pattern)
-    // Facebook uses both href and xlink:href on SVG image elements
-    const svgImage = postElement.querySelector<SVGImageElement>('svg image');
-    if (svgImage) {
-      avatarUrl = svgImage.getAttribute('xlink:href') ||
-        svgImage.getAttribute('href') ||
-        svgImage.href?.baseVal ||
-        undefined;
-    }
-
-    // Strategy 2: Find the author link, then look for a nearby small image
-    if (!avatarUrl && profileUrl) {
-      // The avatar is usually a sibling or ancestor of the author link
-      const authorLinks = postElement.querySelectorAll<HTMLAnchorElement>('a[href]');
-      for (const link of authorLinks) {
-        if (link.href === profileUrl || link.href.startsWith(profileUrl)) {
-          // Check for an img inside or next to this link
-          const img = link.querySelector<HTMLImageElement>('img') ||
-            link.parentElement?.querySelector<HTMLImageElement>('img');
-          if (img && img.src && img.src.includes('fbcdn')) {
-            // Verify it's a small avatar image, not a post image
-            const w = img.naturalWidth || img.width || 0;
-            const h = img.naturalHeight || img.height || 0;
-            if ((w > 0 && w <= 100) || (h > 0 && h <= 100) || w === 0) {
-              avatarUrl = img.src;
-              break;
-            }
-          }
-        }
-      }
-    }
-
-    // Strategy 3: img with "profile" in alt (but only small ones)
-    if (!avatarUrl) {
-      const profileImgs = postElement.querySelectorAll<HTMLImageElement>('img[alt*="profile" i]');
-      for (const img of profileImgs) {
-        const w = img.naturalWidth || img.width || 0;
-        const h = img.naturalHeight || img.height || 0;
-        if (w <= 100 || h <= 100) {
-          avatarUrl = img.src;
-          break;
-        }
-      }
-    }
-
-    // Check verified status
-    const verified = !!postElement.querySelector('[aria-label*="Verified" i]');
+    // Profile pictures are drawn as an <image> inside an SVG
+    const picture = postElement.querySelector('svg image');
+    const avatarUrl =
+      picture?.getAttribute('xlink:href') || picture?.getAttribute('href') || undefined;
 
     return {
       id: username || this.hashString(name),
@@ -244,350 +261,88 @@ export class FacebookExtractor extends BaseExtractor {
       username,
       profileUrl,
       avatarUrl,
-      verified,
+      verified: !!postElement.querySelector('[aria-label*="Verified" i], [title*="Verified" i]'),
     };
   }
 
-  getPermalink(postElement: HTMLElement): string {
-    // Try various permalink selectors
-    const linkSelectors = [
-      'a[href*="/posts/"]',
-      'a[href*="/permalink/"]',
-      'a[href*="/photos/"]',
-      'a[href*="/videos/"]',
-      'a[href*="story_fbid"]',
-    ];
-
-    for (const selector of linkSelectors) {
-      const link = postElement.querySelector<HTMLAnchorElement>(selector);
-      if (link?.href) {
-        try {
-          const url = new URL(link.href);
-          return `${url.origin}${url.pathname}`;
-        } catch {
-          return link.href;
-        }
-      }
-    }
-
-    // Fallback: get from time element's parent link
-    const timeEl = postElement.querySelector('abbr, time');
-    const timeLink = timeEl?.closest('a');
-    if (timeLink?.href) {
-      return timeLink.href;
-    }
-
-    return window.location.href;
-  }
-
-  findButtonInjectionPoint(postElement: HTMLElement): HTMLElement | null {
-    // Locate the post-level action button, skipping any inside comment articles.
-    // Bug 2 fix (injection): guard against comment Like buttons whose enclosing
-    // role="article" element has no aria-label (single-post-view layout).
-    // A comment article never contains a story_message element; that is our reliable
-    // discriminator in addition to the existing "Comment by" aria-label check.
-    let likeBtn: HTMLElement | null = null;
-
-    const allLikes = postElement.querySelectorAll<HTMLElement>('[aria-label="Like"]');
-    for (const btn of allLikes) {
-      const commentArticle = btn.closest('[role="article"]');
-      if (commentArticle) {
-        const label = commentArticle.getAttribute('aria-label') || '';
-        if (label.startsWith('Comment by')) continue; // definitely a comment
-        // Unlabelled role="article" without story_message is also a comment article
-        if (!commentArticle.querySelector('[data-ad-rendering-role="story_message"]')) continue;
-      }
-      likeBtn = btn;
-      break;
-    }
-
-    // Fallback anchor: the Share button is always at the post level
-    if (!likeBtn) {
-      likeBtn = postElement.querySelector<HTMLElement>(
-        '[aria-label="Send this to friends or post it on your profile."]'
-      );
-    }
-
-    if (!likeBtn) {
-      // Last resort: append a container at the bottom of the post
-      const container = document.createElement('div');
-      container.className = 'social-saver-container';
-      container.style.cssText = 'padding: 8px 16px; border-top: 1px solid #ddd;';
-      postElement.appendChild(container);
-      return container;
-    }
-
-    // --- Timeline layout ---
-    // Action buttons live inside a <ul> with <li> items (Like / React / …).
-    // Inject into the <ul>'s parent <div> so our button sits beside the list.
-    let ancestor: HTMLElement | null = likeBtn.parentElement;
-    while (ancestor && ancestor !== postElement) {
-      if (ancestor.tagName === 'UL') {
-        const parentDiv = ancestor.parentElement as HTMLElement | null;
-        if (parentDiv && parentDiv !== postElement) {
-          console.log('[FacebookExtractor] Timeline: injecting beside UL action row');
-          return parentDiv;
-        }
-      }
-      ancestor = ancestor.parentElement;
-    }
-
-    // --- Main-feed layout ---
-    // Action buttons are children of a flat <div> row.  Walk up from the Like
-    // button and return the first <div> that contains 3+ role="button"
-    // descendants (Like + Comment + Share).  This skips small wrappers that
-    // only contain Like + React (2 buttons) inside a single action cell.
-    ancestor = likeBtn.parentElement;
-    let levelsUp = 0;
-    while (ancestor && levelsUp < 12 && ancestor !== postElement) {
-      if (ancestor.tagName === 'DIV') {
-        const count = ancestor.querySelectorAll('[role="button"]').length;
-        if (count >= 3) {
-          console.log('[FacebookExtractor] Feed: injecting into DIV with', count, 'buttons');
-          return ancestor;
-        }
-      }
-      ancestor = ancestor.parentElement;
-      levelsUp++;
-    }
-
-    // --- Fallback: role="group" ---
-    const group = postElement.querySelector<HTMLElement>('[role="group"]');
-    if (group) return group;
-
-    // --- Last resort: append container at post bottom ---
-    const container = document.createElement('div');
-    container.className = 'social-saver-container';
-    container.style.cssText = 'padding: 8px 16px; border-top: 1px solid #ddd;';
-    postElement.appendChild(container);
-    return container;
-  }
-
-  /**
-   * Check if an element is a valid post
-   */
-  private isValidPost(element: HTMLElement): boolean {
-    // Reject comment articles — Facebook wraps individual comments in
-    // role="article" with aria-label="Comment by ..."
-    const ariaLabel = element.getAttribute('aria-label') || '';
-    if (ariaLabel.startsWith('Comment by')) return false;
-
-    // Bug 2 fix: on profile/timeline pages Facebook also uses role="article" for
-    // comments that have NO aria-label (e.g. on single-post-view URLs).
-    // A genuine post ALWAYS contains a [data-ad-rendering-role="story_message"] element;
-    // comment articles NEVER do.  If the element has role="article" but lacks the
-    // story_message marker it is a comment (or a loading placeholder) — reject it.
-    const isArticleElement = element.getAttribute('role') === 'article';
-    if (isArticleElement) {
-      const hasStoryMessage =
-        element.querySelector('[data-ad-rendering-role="story_message"]') !== null;
-      if (!hasStoryMessage) return false;
-    }
-
-    // Must have some text content (at least 20 characters)
-    const textContent = element.textContent || '';
-    if (textContent.length < 20) {
-      return false;
-    }
-
-    // Should not be inside a story/reel section
-    if (element.closest('[aria-label*="Stories" i]') ||
-        element.closest('[aria-label*="Reels" i]')) {
-      return false;
-    }
-
-    // A valid post must have action buttons (Like, Comment, Share)
-    const hasLikeButton = element.querySelector('[aria-label="Like"]') !== null;
-    if (!hasLikeButton) {
-      return false;
-    }
-
-    // Should contain either text content or media
-    const hasText = element.querySelector('[dir="auto"]') !== null;
-    const hasMedia = element.querySelector('img[src*="fbcdn"], video') !== null;
-    const hasLinks = element.querySelectorAll('a[href]').length > 0;
-
-    // A valid post should have links and either text or media
-    if (!hasLinks) {
-      return false;
-    }
-
-    if (!hasText && !hasMedia) {
-      return false;
-    }
-
-    // Check it's not a tiny element (like a tooltip or sidebar item)
-    const rect = element.getBoundingClientRect();
-    if (rect.width < 300 || rect.height < 100) {
-      return false;
-    }
-
-    // Check that it's not TOO big (likely the whole feed container)
-    // Posts are typically less than 3000px tall
-    if (rect.height > 3000) {
-      return false;
-    }
-
-    return true;
-  }
-
-  /**
-   * Override to exclude comment text — on timelines, comment articles are
-   * nested inside the post container so the base-class "longest dir=auto"
-   * picker would otherwise land on a comment body instead of the post text.
-   */
   extractTextContent(postElement: HTMLElement): ContentFormats {
-    // Bug 1 fix: prefer the story_message element which wraps only the post body
-    // and is never present inside comment articles.  This avoids selecting comment
-    // text even when comment articles are nested inside the post container.
-    const storyMessage = postElement.querySelector<HTMLElement>(
-      '[data-ad-rendering-role="story_message"]'
-    );
-    if (storyMessage) {
-      const html = storyMessage.innerHTML || '';
-      const sanitizedHtml = DOMPurify.sanitize(html, {
-        ALLOWED_TAGS: ['p', 'br', 'strong', 'em', 'a', 'ul', 'ol', 'li', 'blockquote'],
-        ALLOWED_ATTR: ['href'],
-      });
-      const text = storyMessage.textContent?.trim() || '';
-      const markdown = this.turndown.turndown(sanitizedHtml);
-      return { text, html: sanitizedHtml, markdown };
+    let source: HTMLElement | null = null;
+    for (const el of postElement.querySelectorAll<HTMLElement>(role('story_message'))) {
+      if (!this.inComment(postElement, el)) {
+        source = el;
+        break;
+      }
     }
-
-    const selector = this.selectors.postText;
-    let textElement: Element | null = null;
-    let bestLen = 0;
-
-    if (selector) {
-      const candidates = postElement.querySelectorAll(selector);
-      candidates.forEach((el) => {
-        // Skip elements that live inside a nested comment article.
-        // We check both 'Comment by' (English) and any role="article" that lacks a
-        // story_message descendant (covers non-English and unlabelled comment articles).
-        const commentArticle = el.closest('[role="article"]');
-        if (commentArticle) {
-          const label = commentArticle.getAttribute('aria-label') || '';
-          if (label.startsWith('Comment by')) return;
-          // If the nearest article ancestor has no story_message, it is a comment article.
-          if (!commentArticle.querySelector('[data-ad-rendering-role="story_message"]')) return;
-        }
-        const len = (el.textContent || '').trim().length;
-        if (len > bestLen) {
-          bestLen = len;
-          textElement = el;
+    if (!source) {
+      // No marked message (reels, photo posts): the longest text that isn't a name or a button
+      const column = this.postRow(postElement) || this.reelColumn(postElement); // counts
+      let best = 0;
+      postElement.querySelectorAll<HTMLElement>('[dir="auto"]').forEach((el) => {
+        if (this.inComment(postElement, el) || column?.contains(el)) return;
+        if (el.closest(`a, h2, h3, h4, ${role('profile_name')}, .social-saver-btn`)) return;
+        const length = (el.textContent || '').trim().length;
+        if (length > best) {
+          best = length;
+          source = el;
         }
       });
     }
+    if (!source) return { text: '', html: '', markdown: '' };
 
-    const source = textElement || postElement;
-    const html = source.innerHTML || '';
-    const sanitizedHtml = DOMPurify.sanitize(html, {
+    // Work on a copy: emoji are small pictures with the emoji as alt text, and
+    // "See more" / "See less" is a button inside the text.
+    const copy = source.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll('img[alt]').forEach((img) => {
+      const alt = img.getAttribute('alt') || '';
+      if (alt.length <= 16) img.replaceWith(document.createTextNode(alt));
+    });
+    copy.querySelectorAll('[role="button"]').forEach((b) => {
+      if ((b.textContent || '').trim().length < 25) b.remove();
+    });
+
+    const html = DOMPurify.sanitize(copy.innerHTML.replace(/<(\/?)div\b[^>]*>/g, '<$1p>'), {
       ALLOWED_TAGS: ['p', 'br', 'strong', 'em', 'a', 'ul', 'ol', 'li', 'blockquote'],
       ALLOWED_ATTR: ['href'],
     });
-    const text = source.textContent?.trim() || '';
-    const markdown = this.turndown.turndown(sanitizedHtml);
-    return { text, html: sanitizedHtml, markdown };
+
+    // innerText keeps line breaks, but only for elements that are on the page
+    copy.style.cssText = 'position:fixed;left:-10000px;top:0;width:600px';
+    document.body.appendChild(copy);
+    const text = copy.innerText.trim();
+    copy.remove();
+
+    return { text, html, markdown: this.turndown.turndown(html) };
   }
 
-  /**
-   * Override to handle Facebook's special engagement format
-   */
-  protected extractNumber(container: HTMLElement, selector?: string): number | undefined {
-    if (!selector) return undefined;
-
-    const elements = container.querySelectorAll(selector);
-    for (const element of elements) {
-      // Facebook shows engagement in aria-label like "123 reactions"
-      const ariaLabel = element.getAttribute('aria-label') || '';
-      const match = ariaLabel.match(/^([\d,]+)/);
-      if (match) {
-        return parseInt(match[1].replace(/,/g, ''), 10);
-      }
-
-      // Fallback to text content
-      const text = element.textContent || '';
-      const textMatch = text.match(/[\d,]+/);
-      if (textMatch) {
-        return parseInt(textMatch[0].replace(/,/g, ''), 10);
-      }
-    }
-
-    return undefined;
-  }
-
-  /**
-   * Extract media from a Facebook post.
-   * Facebook loads images in various ways — standard <img>, lazy-loaded,
-   * background-image, and inside photo link wrappers. We try all approaches
-   * and filter out UI sprites / icons.
-   */
   extractMedia(postElement: HTMLElement): MediaItem[] {
     const media: MediaItem[] = [];
-    const seenUrls = new Set<string>();
-
-    const addImage = (url: string, el?: HTMLImageElement) => {
-      if (!url || seenUrls.has(url)) return;
-      if (url.startsWith('data:')) return;
-      if (url.includes('static.xx.fbcdn.net/rsrc.php')) return;
-      if (url.includes('static.xx.fbcdn.net/images/emoji')) return;
-      // Must be from Facebook CDN
-      if (!url.includes('fbcdn') && !url.includes('facebook.com')) return;
-      // Skip small UI icons
-      if (el) {
-        const w = el.naturalWidth || el.width || 0;
-        const h = el.naturalHeight || el.height || 0;
-        if (w > 0 && w < 50 && h > 0 && h < 50) return;
-      }
-      seenUrls.add(url);
-      media.push({
-        type: 'image',
-        url,
-        alt: el?.alt,
-        width: el?.naturalWidth || el?.width,
-        height: el?.naturalHeight || el?.height,
-      });
+    const add = (item: MediaItem) => {
+      if (item.url && !media.some((m) => m.url === item.url)) media.push(item);
     };
 
-    // 1. Standard img tags from Facebook CDN
-    const imgs = postElement.querySelectorAll<HTMLImageElement>(
-      'img[src*="fbcdn"], img[data-visualcompletion="media-vc-image"]'
-    );
-    imgs.forEach((img) => addImage(this.getBestImageUrl(img), img));
-
-    // 2. Lazy-loaded images (data-src, data-lazy-src)
-    const lazyImgs = postElement.querySelectorAll<HTMLImageElement>('img[data-src*="fbcdn"]');
-    lazyImgs.forEach((img) => {
-      const src = img.dataset.src || img.dataset.lazySrc;
-      if (src) addImage(src, img);
+    postElement.querySelectorAll<HTMLImageElement>('img[src]').forEach((img) => {
+      if (this.inComment(postElement, img)) return;
+      const url = this.getBestImageUrl(img);
+      if (!/^https:\/\/[^/]*fbcdn\.net\//.test(url) || /\/(rsrc\.php|images\/emoji|emoji\.php)/.test(url)) return;
+      const width = img.naturalWidth || img.width;
+      const height = img.naturalHeight || img.height;
+      if (width && height && width < 100 && height < 100) return; // icons, small avatars
+      add({ type: 'image', url, alt: img.alt, width, height });
     });
 
-    // 3. Images inside photo links (a[href*="/photo"])
-    const photoLinks = postElement.querySelectorAll<HTMLAnchorElement>(
-      'a[href*="/photo"], a[href*="/photos/"]'
-    );
-    photoLinks.forEach((link) => {
-      const img = link.querySelector<HTMLImageElement>('img');
-      if (img) addImage(this.getBestImageUrl(img), img);
-    });
-
-    // 4. Background images on divs (Facebook sometimes uses this for post photos)
-    const bgDivs = postElement.querySelectorAll<HTMLElement>('div[style*="background-image"]');
-    bgDivs.forEach((div) => {
-      const style = div.getAttribute('style') || '';
-      const match = style.match(/background-image:\s*url\(["']?(https?:\/\/[^"')]+)/);
-      if (match && match[1].includes('fbcdn')) {
-        addImage(match[1]);
+    postElement.querySelectorAll<HTMLElement>('div[style*="background-image"]').forEach((div) => {
+      const url = div.style.backgroundImage.match(/url\(["']?(https:[^"')]+)/)?.[1];
+      if (url?.includes('fbcdn.net') && !url.includes('rsrc.php') && !this.inComment(postElement, div)) {
+        add({ type: 'image', url });
       }
     });
 
-    // 5. Videos
-    const videos = postElement.querySelectorAll<HTMLVideoElement>('video');
-    videos.forEach((video) => {
-      const url = video.src || video.querySelector('source')?.src;
-      if (url && !seenUrls.has(url)) {
-        seenUrls.add(url);
-        media.push({
+    postElement.querySelectorAll<HTMLVideoElement>('video').forEach((video) => {
+      if (this.inComment(postElement, video)) return;
+      const url = video.currentSrc || video.src;
+      // "blob:" addresses work only inside this page, so there is nothing to save from them
+      if (/^https:/.test(url)) {
+        add({
           type: 'video',
           url,
           thumbnailUrl: video.poster,
@@ -595,10 +350,48 @@ export class FacebookExtractor extends BaseExtractor {
           height: video.videoHeight,
           duration: video.duration,
         });
+      } else if (/^https:/.test(video.poster)) {
+        add({ type: 'image', url: video.poster });
       }
     });
 
     return media;
+  }
+
+  extractEngagement(postElement: HTMLElement): PostMetadata['engagement'] {
+    const row = this.postRow(postElement);
+    const column = row ? null : this.reelColumn(postElement);
+    const cells = column ? this.buttonCells(column) : [];
+    const count = (name: string, index: number) => {
+      const marker = row?.querySelector(role(name));
+      const cell = row
+        ? marker && [...row.children].find((c) => c.contains(marker))
+        : cells[index];
+      const match = (cell?.textContent || '').match(/([\d.,]+)\s*([KM])?/i);
+      if (!match) return undefined;
+      if (!match[2]) return parseInt(match[1].replace(/[.,]/g, ''), 10);
+      return Math.round(parseFloat(match[1].replace(',', '.')) * (/k/i.test(match[2]) ? 1e3 : 1e6));
+    };
+    return {
+      likes: count('like_button', 0),
+      comments: count('comment_button', 1),
+      shares: count('share_button', 2),
+    };
+  }
+
+  /** Facebook shows "9 minutes ago" or "3h"; other dates are not read, so now is used. */
+  extractTimestamp(postElement: HTMLElement): Date {
+    const units: Record<string, number> = { m: 60e3, h: 3600e3, d: 86400e3, w: 604800e3 };
+    for (const a of postElement.querySelectorAll('a')) {
+      if (this.inComment(postElement, a)) continue;
+      const text = (a.innerText || '').trim().toLowerCase();
+      const match =
+        text.match(/^(?:about )?(an?|\d+) (m)inutes? ago/) ||
+        text.match(/^(?:about )?(an?|\d+) (h|d|w)(?:our|ay|eek)s? ago/) ||
+        text.match(/^(\d+)\s?(m|h|d|w)$/);
+      if (match) return new Date(Date.now() - (parseInt(match[1], 10) || 1) * units[match[2]]);
+    }
+    return new Date();
   }
 }
 

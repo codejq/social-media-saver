@@ -1,175 +1,160 @@
 /**
- * Social Media Saver - Injected Button Styles
+ * Social Media Saver - the Save button added to posts
+ *
+ * `all: unset` keeps the sites' own button styles out. `.on-dark` is set by the content
+ * script from the page's text colour, because sites have their own dark mode setting.
  */
-
-/* Save Button */
 .social-saver-btn {
+  all: unset;
+  --ssv: #4f46e5;
+  --ssv-tint: rgba(79, 70, 229, 0.1);
+  --ssv-line: rgba(79, 70, 229, 0.22);
+  box-sizing: border-box;
   display: inline-flex;
+  flex: 0 0 auto;
+  align-self: center;
   align-items: center;
-  gap: 4px;
-  padding: 6px 12px;
-  margin-left: 8px;
-  border: none;
-  border-radius: 9999px;
-  background-color: transparent;
-  color: inherit;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 500;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px 0 10px;
+  margin-inline: 8px;
+  border-radius: 16px;
+  background: var(--ssv-tint);
+  box-shadow: inset 0 0 0 1px var(--ssv-line);
+  color: var(--ssv);
+  font: 600 13px/1 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  white-space: nowrap;
   cursor: pointer;
-  transition: all 0.2s ease;
-  opacity: 0.8;
+  user-select: none;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+.social-saver-btn.on-dark {
+  --ssv: #b4b0ff;
+  --ssv-tint: rgba(140, 132, 255, 0.18);
+  --ssv-line: rgba(160, 153, 255, 0.34);
 }
 
 .social-saver-btn:hover {
-  background-color: rgba(59, 130, 246, 0.1);
-  color: #3b82f6;
-  opacity: 1;
+  background: linear-gradient(135deg, #6366f1, #7c3aed);
+  box-shadow: 0 2px 8px rgba(99, 72, 240, 0.35);
+  color: #fff;
 }
 
 .social-saver-btn:active {
   transform: scale(0.95);
 }
 
-.social-saver-btn:focus {
-  outline: none;
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.3);
+.social-saver-btn:focus-visible {
+  outline: 2px solid var(--ssv);
+  outline-offset: 2px;
 }
 
-/* Icon */
 .social-saver-icon {
   flex-shrink: 0;
+  width: 18px;
+  height: 18px;
 }
 
-/* Text */
-.social-saver-text {
-  white-space: nowrap;
+.social-saver-tick {
+  stroke: #fff;
 }
 
-/* Loading State */
+/* States */
 .social-saver-btn.loading {
-  pointer-events: none;
-  opacity: 0.7;
+  cursor: progress;
 }
 
-.social-saver-btn.loading .social-saver-icon.spin {
-  animation: social-saver-spin 1s linear infinite;
+.social-saver-btn.loading .social-saver-icon {
+  animation: social-saver-spin 0.8s linear infinite;
 }
 
 @keyframes social-saver-spin {
-  from {
-    transform: rotate(0deg);
-  }
   to {
     transform: rotate(360deg);
   }
 }
 
-/* Success State */
-.social-saver-btn.success {
-  color: #10b981 !important;
-  background-color: rgba(16, 185, 129, 0.1);
+.social-saver-btn.success:not(:hover) {
+  --ssv: #067a55;
+  --ssv-tint: rgba(16, 185, 129, 0.13);
+  --ssv-line: rgba(16, 185, 129, 0.35);
 }
 
-/* Error State */
-.social-saver-btn.error {
-  color: #ef4444 !important;
-  background-color: rgba(239, 68, 68, 0.1);
+.social-saver-btn.success.on-dark:not(:hover) {
+  --ssv: #5fe0b0;
 }
 
-/* Platform-Specific Overrides */
-
-/* Facebook */
-body[class*="facebook"] .social-saver-btn,
-.facebook .social-saver-btn {
-  font-size: 15px;
-  padding: 8px 12px;
-  border-radius: 6px;
+.social-saver-btn.success.on-dark:not(:hover) .social-saver-tick {
+  stroke: #10372a;
 }
 
-/* Twitter/X */
-body[class*="twitter"] .social-saver-btn,
-body[class*="x.com"] .social-saver-btn {
-  color: rgb(83, 100, 113);
-  font-size: 13px;
-  padding: 0 12px;
-  height: 34px;
-  border-radius: 9999px;
+.social-saver-btn.success:hover .social-saver-tick {
+  stroke: #6d3cf0;
 }
 
-body[class*="twitter"] .social-saver-btn:hover,
-body[class*="x.com"] .social-saver-btn:hover {
-  color: #1d9bf0;
-  background-color: rgba(29, 155, 240, 0.1);
+.social-saver-btn.error:not(:hover) {
+  --ssv: #d02b2b;
+  --ssv-tint: rgba(239, 68, 68, 0.12);
+  --ssv-line: rgba(239, 68, 68, 0.35);
 }
 
-/* LinkedIn */
-body[class*="linkedin"] .social-saver-btn {
-  font-size: 14px;
-  padding: 8px 16px;
-  border-radius: 16px;
+.social-saver-btn.error.on-dark:not(:hover) {
+  --ssv: #ff9c9c;
 }
 
-/* Instagram */
-body[class*="instagram"] .social-saver-btn {
-  color: #262626;
-  font-size: 14px;
-  padding: 8px;
+/* Reels and TikTok: one round button in the column of icons */
+.social-saver-btn.vertical {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  margin: 6px auto;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #6366f1, #7c3aed);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  color: #fff;
 }
 
-/* Dark Mode Support */
-@media (prefers-color-scheme: dark) {
-  .social-saver-btn {
-    color: #e4e6eb;
-  }
-
-  .social-saver-btn:hover {
-    background-color: rgba(59, 130, 246, 0.2);
-  }
-
-  body[class*="instagram"] .social-saver-btn {
-    color: #f5f5f5;
-  }
+.social-saver-btn.vertical:hover {
+  filter: brightness(1.12);
 }
 
-/* Compact Mode - Hide text on smaller screens */
+.social-saver-btn.vertical .social-saver-icon {
+  width: 21px;
+  height: 21px;
+}
+
+.social-saver-btn.vertical .social-saver-text {
+  display: none;
+}
+
+.social-saver-btn.vertical.success {
+  background: #0c9b6c;
+}
+
+.social-saver-btn.vertical.success .social-saver-tick {
+  stroke: #0c9b6c;
+}
+
+.social-saver-btn.vertical.error {
+  background: #dc3535;
+}
+
 @media (max-width: 600px) {
   .social-saver-text {
     display: none;
   }
 
-  .social-saver-btn {
-    padding: 8px;
-    margin-left: 4px;
+  .social-saver-btn:not(.vertical) {
+    width: 32px;
+    padding: 0;
+    margin-inline: 4px;
   }
 }
 
-/* Tooltip */
-.social-saver-btn[title] {
-  position: relative;
-}
-
-.social-saver-btn[title]:hover::after {
-  content: attr(title);
-  position: absolute;
-  bottom: 100%;
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 4px 8px;
-  background-color: #333;
-  color: white;
-  font-size: 12px;
-  border-radius: 4px;
-  white-space: nowrap;
-  z-index: 1000;
-  pointer-events: none;
-  opacity: 0;
-  animation: social-saver-fadeIn 0.2s ease forwards;
-  animation-delay: 0.5s;
-}
-
-@keyframes social-saver-fadeIn {
-  to {
-    opacity: 1;
+@media (prefers-reduced-motion: reduce) {
+  .social-saver-btn {
+    transition: none;
   }
 }

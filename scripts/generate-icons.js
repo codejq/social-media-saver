@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Generates PNG icon files at the four sizes Chrome requires from the
- * single source SVG at src/assets/icons/icon.svg.
+ * source SVGs in src/assets/icons: icon.svg, and icon-small.svg for 16 px, where
+ * the arrow in icon.svg would be a blur.
  *
  * Usage:
  *   npm run icons
@@ -16,6 +17,7 @@ const fs = require('fs');
 
 const SIZES = [16, 32, 48, 128];
 const INPUT_SVG = path.join(__dirname, '../src/assets/icons/icon.svg');
+const SMALL_SVG = path.join(__dirname, '../src/assets/icons/icon-small.svg');
 const OUTPUT_DIR = path.join(__dirname, '../src/assets/icons');
 
 async function main() {
@@ -24,11 +26,9 @@ async function main() {
     process.exit(1);
   }
 
-  const svgBuffer = fs.readFileSync(INPUT_SVG);
-
   for (const size of SIZES) {
     const outputPath = path.join(OUTPUT_DIR, `icon-${size}.png`);
-    await sharp(svgBuffer)
+    await sharp(fs.readFileSync(size <= 16 ? SMALL_SVG : INPUT_SVG), { density: 288 })
       .resize(size, size)
       .png()
       .toFile(outputPath);

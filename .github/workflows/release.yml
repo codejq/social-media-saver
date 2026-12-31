@@ -1,0 +1,80 @@
+# Tests every push. On main, a new version in public/manifest.json is also sent to the Chrome Web Store.
+# One-time setup: store/setup-publishing.sh (see "Automatic publishing" in README.md).
+name: Test and publish
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      submit_only:
+        description: "Submit the package already uploaded to the store, without uploading again"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # not npm ci: the lock file was made on Windows and sharp needs its Linux build
+      - run: npm install --no-audit --no-fund
+      - run: npm run icons
+      - run: npx tsc --noEmit
+      - run: npm run build
+      - run: CHROME="$(command -v google-chrome)" npm test
+      - run: cd dist && zip -qr -X "../social-media-saver-$(jq -r .version manifest.json).zip" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extension-zip
+          path: social-media-saver-*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: test
+    # Skipped until the setup values are saved as repository variables.
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.GCP_WORKLOAD_IDENTITY_PROVIDER != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # GitHub release
+      id-token: write
+    concurrency:
+      group: chrome-web-store
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: extension-zip
+      - id: auth
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          create_credentials_file: false
+      - run: node store/publish.mjs
+        env:
+          CWS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_ITEM_ID: mcpbdhphpebimnmeinngdbabbgcfmccj
+          SUBMIT_ONLY: ${{ inputs.submit_only }}
+      - name: GitHub release with the zip, once per version
+        run: |
+          tag="v$(jq -r .version public/manifest.json)"
+          gh release view "$tag" >/dev/null 2>&1 ||
+            gh release create "$tag" social-media-saver-*.zip --target "$GITHUB_SHA" --title "Social Media Saver $tag" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

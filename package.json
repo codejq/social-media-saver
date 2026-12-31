@@ -1,6 +1,6 @@
 {
   "name": "social-media-saver",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Save social media content to your personal website, local storage, or file system",
   "private": true,
   "scripts": {
@@ -8,9 +8,7 @@
     "build": "webpack --mode production",
     "build:dev": "webpack --mode development",
     "icons": "node scripts/generate-icons.js",
-    "test": "jest",
-    "test:watch": "jest --watch",
-    "test:e2e": "playwright test",
+    "test": "node test/content.mjs",
     "lint": "eslint src --ext .ts,.tsx",
     "lint:fix": "eslint src --ext .ts,.tsx --fix",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\"",

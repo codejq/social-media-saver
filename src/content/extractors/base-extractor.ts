@@ -10,12 +10,36 @@ import { generateId } from '@/lib/utils/validators';
 import TurndownService from 'turndown';
 import DOMPurify from 'dompurify';
 
+const BOOKMARK = 'M7.2 3h9.6A2.2 2.2 0 0 1 19 5.2v14.6a1 1 0 0 1-1.55.83L12 17l-5.45 3.63A1 1 0 0 1 5 19.8V5.2A2.2 2.2 0 0 1 7.2 3z';
+
+const BUTTON_STATES = {
+  idle: {
+    icon: `<path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="${BOOKMARK}"/>`,
+    text: 'Save',
+    title: 'Save this post with Social Media Saver',
+  },
+  loading: {
+    icon: '<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-dasharray="36 18" stroke-linecap="round"/>',
+    text: 'Saving',
+    title: 'Saving…',
+  },
+  success: {
+    icon: `<path fill="currentColor" d="${BOOKMARK}"/><path class="social-saver-tick" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M8.8 9.8l2.3 2.3 4.2-4.4"/>`,
+    text: 'Saved',
+    title: 'Saved. Press to save again',
+  },
+  error: {
+    icon: '<path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M12 7v6M12 16.6v.1"/><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/>',
+    text: 'Try again',
+    title: 'Could not save. Press to try again',
+  },
+};
+
 /**
  * Base class for content extractors
  */
 export abstract class BaseExtractor {
   protected turndown: TurndownService;
-  protected processedPosts: Set<string> = new Set();
 
   constructor() {
     this.turndown = new TurndownService({
@@ -91,6 +115,7 @@ export abstract class BaseExtractor {
    * Extract all content from a post
    */
   async extractContent(postElement: HTMLElement): Promise<ExtractedContent> {
+    await this.preparePost(postElement);
     const id = this.getPostId(postElement);
     const author = this.extractAuthor(postElement);
     const content = this.extractTextContent(postElement);
@@ -275,48 +300,47 @@ export abstract class BaseExtractor {
   }
 
   /**
-   * Inject save button into a post
+   * Hook that runs when Save is pressed, before anything is read from the post
+   * (open "See more", make hidden links appear, and so on).
+   */
+  protected async preparePost(_postElement: HTMLElement): Promise<void> {}
+
+  /**
+   * Put the button into the action row. Override to choose its exact place.
+   */
+  protected placeButton(injectionPoint: HTMLElement, button: HTMLElement): void {
+    injectionPoint.appendChild(button);
+  }
+
+  /**
+   * Make sure a post has exactly one save button.
+   *
+   * The page itself is the only record of what has a button. Do not go by a post
+   * ID here: IDs can come from the post's text, which changes while a reel plays
+   * or a counter updates, and every change used to add one more button.
    */
   injectSaveButton(postElement: HTMLElement): void {
-    const postId = this.getPostId(postElement);
-
-    // Check if already processed AND button still exists
-    if (this.processedPosts.has(postId)) {
-      // Verify the button is still in the DOM
-      const existingButton = postElement.querySelector('.social-saver-btn');
-      if (existingButton && document.body.contains(existingButton)) {
-        console.log(`[${this.platformName}] Button already exists for post:`, postId);
-        return;
-      } else {
-        // Button was removed (likely by DOM updates), re-inject it
-        console.log(`[${this.platformName}] Re-injecting button for post (DOM updated):`, postId);
-        this.processedPosts.delete(postId); // Remove from processed set
-      }
-    }
-
-    // Find injection point
     const injectionPoint = this.findButtonInjectionPoint(postElement);
-    if (!injectionPoint) {
-      console.warn(`[${this.platformName}] No injection point found for post:`, postId);
+    if (!injectionPoint) return; // not loaded yet; the next page change tries again
+
+    const existing = [
+      ...new Set([
+        ...injectionPoint.querySelectorAll('.social-saver-btn'),
+        ...postElement.querySelectorAll('.social-saver-btn'),
+      ]),
+    ];
+    if (existing.length > 0) {
+      existing.slice(1).forEach((extra) => extra.remove());
       return;
     }
 
-    // Create button
     const button = this.createSaveButton(postElement);
-    console.log(`[${this.platformName}] Injecting button into:`, injectionPoint.tagName, injectionPoint.className);
-
-    // Inject
-    injectionPoint.appendChild(button);
-    this.processedPosts.add(postId);
-
-    // Verify injection
-    setTimeout(() => {
-      if (document.body.contains(button)) {
-        console.log(`[${this.platformName}] ✓ Button successfully injected and visible`);
-      } else {
-        console.warn(`[${this.platformName}] ✗ Button was removed from DOM after injection`);
-      }
-    }, 100);
+    const style = getComputedStyle(injectionPoint);
+    if (style.flexDirection.startsWith('column') && injectionPoint.offsetWidth <= 120) {
+      button.classList.add('vertical'); // reels and TikTok: a column of round icons
+    }
+    if (this.isLightColor(style.color)) button.classList.add('on-dark');
+    this.placeButton(injectionPoint, button);
   }
 
   /**
@@ -324,18 +348,26 @@ export abstract class BaseExtractor {
    */
   protected createSaveButton(postElement: HTMLElement): HTMLElement {
     const button = document.createElement('button');
+    button.type = 'button';
     button.className = 'social-saver-btn';
-    button.setAttribute('data-post-id', this.getPostId(postElement));
-    button.innerHTML = `
-      <svg class="social-saver-icon" viewBox="0 0 24 24" width="18" height="18">
-        <path fill="currentColor" d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"/>
-      </svg>
-      <span class="social-saver-text">Save</span>
-    `;
-
+    this.setButtonState(button, 'idle');
     button.addEventListener('click', (e) => this.handleSaveClick(e, postElement));
-
     return button;
+  }
+
+  /**
+   * Show one of the button's states
+   */
+  protected setButtonState(button: HTMLElement, state: keyof typeof BUTTON_STATES): void {
+    const { icon, text, title } = BUTTON_STATES[state];
+    button.classList.remove('loading', 'success', 'error');
+    if (state !== 'idle') button.classList.add(state);
+    button.innerHTML = `
+      <svg class="social-saver-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">${icon}</svg>
+      <span class="social-saver-text">${text}</span>
+    `;
+    button.title = title;
+    button.setAttribute('aria-label', title);
   }
 
   /**
@@ -346,19 +378,11 @@ export abstract class BaseExtractor {
     event.stopPropagation();
 
     const button = event.currentTarget as HTMLElement;
-    const originalContent = button.innerHTML;
+    if (button.classList.contains('loading')) return;
 
     try {
-      // Show loading state
-      button.classList.add('loading');
-      button.innerHTML = `
-        <svg class="social-saver-icon spin" viewBox="0 0 24 24" width="18" height="18">
-          <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="2" fill="none" stroke-dasharray="31.4" stroke-linecap="round"/>
-        </svg>
-        <span class="social-saver-text">Saving...</span>
-      `;
+      this.setButtonState(button, 'loading');
 
-      // Extract content
       const content = await this.extractContent(postElement);
 
       // Send to background with retry — MV3 service workers can go to sleep,
@@ -378,42 +402,13 @@ export abstract class BaseExtractor {
         }
       }
 
-      if (response.success) {
-        // Show success state
-        button.classList.remove('loading');
-        button.classList.add('success');
-        button.innerHTML = `
-          <svg class="social-saver-icon" viewBox="0 0 24 24" width="18" height="18">
-            <path fill="currentColor" d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
-          </svg>
-          <span class="social-saver-text">Saved!</span>
-        `;
-
-        // Reset after delay
-        setTimeout(() => {
-          button.classList.remove('success');
-          button.innerHTML = originalContent;
-        }, 2000);
-      } else {
-        throw new Error(response.error || 'Save failed');
-      }
+      if (!response?.success) throw new Error(response?.error || 'Save failed');
+      this.setButtonState(button, 'success'); // stays, so saved posts are easy to tell apart
     } catch (error) {
-      // Show error state
-      button.classList.remove('loading');
-      button.classList.add('error');
-      button.innerHTML = `
-        <svg class="social-saver-icon" viewBox="0 0 24 24" width="18" height="18">
-          <path fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/>
-        </svg>
-        <span class="social-saver-text">Error</span>
-      `;
-
-      // Reset after delay
+      this.setButtonState(button, 'error');
       setTimeout(() => {
-        button.classList.remove('error');
-        button.innerHTML = originalContent;
+        if (button.classList.contains('error')) this.setButtonState(button, 'idle');
       }, 3000);
-
       console.error('[SocialMediaSaver] Save error:', error);
     }
   }
@@ -457,6 +452,14 @@ export abstract class BaseExtractor {
     if (!match) return undefined;
 
     return parseInt(match[0].replace(/,/g, ''), 10);
+  }
+
+  /**
+   * True for light text, which means the page behind it is dark
+   */
+  protected isLightColor(color: string): boolean {
+    const [r, g, b] = (color.match(/[\d.]+/g) || ['0', '0', '0']).map(Number);
+    return 0.299 * r + 0.587 * g + 0.114 * b > 140;
   }
 
   /**

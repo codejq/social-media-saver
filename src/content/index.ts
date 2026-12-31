@@ -64,18 +64,11 @@ class SocialMediaSaverContent {
   }
 
   /**
-   * Process posts already on the page
+   * Give every post on the page its save button
    */
   private processExistingPosts(): void {
-    if (!this.extractor) return;
-
-    const posts = this.extractor.detectPosts();
-    console.log(`[SocialMediaSaver] Found ${posts.length} existing posts`);
-
-    posts.forEach((post, index) => {
-      console.log(`[SocialMediaSaver] Calling injectSaveButton for post ${index + 1}`);
-      this.extractor!.injectSaveButton(post);
-    });
+    if (!this.extractor || !this.isEnabled) return;
+    this.extractor.detectPosts().forEach((post) => this.extractor!.injectSaveButton(post));
   }
 
   /**
@@ -83,49 +76,19 @@ class SocialMediaSaverContent {
    */
   private setupObserver(): void {
     if (!this.extractor) return;
+    this.observer?.disconnect();
 
-    this.observer = new MutationObserver((mutations) => {
-      // Debounce to avoid excessive processing
-      if (this.debounceTimer) {
-        clearTimeout(this.debounceTimer);
-      }
-
+    // At most one pass every 250 ms. The timer is not restarted by further changes:
+    // a playing video changes the page constantly and would hold it back forever.
+    this.observer = new MutationObserver(() => {
+      if (this.debounceTimer) return;
       this.debounceTimer = setTimeout(() => {
-        this.handleMutations(mutations);
-      }, 100);
+        this.debounceTimer = null;
+        this.processExistingPosts();
+      }, 250);
     });
 
-    // Observe the document body for changes
-    this.observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-    });
-  }
-
-  /**
-   * Handle DOM mutations
-   */
-  private handleMutations(mutations: MutationRecord[]): void {
-    if (!this.extractor || !this.isEnabled) return;
-
-    // Check if any mutations added new nodes
-    let hasNewNodes = false;
-    for (const mutation of mutations) {
-      if (mutation.addedNodes.length > 0) {
-        hasNewNodes = true;
-        break;
-      }
-    }
-
-    if (!hasNewNodes) return;
-
-    // Find and process new posts
-    const posts = this.extractor.detectPosts();
-    console.log(`[SocialMediaSaver] Processing ${posts.length} posts from mutations`);
-    posts.forEach((post, index) => {
-      console.log(`[SocialMediaSaver] Calling injectSaveButton for post ${index + 1} (from mutation)`);
-      this.extractor!.injectSaveButton(post);
-    });
+    this.observer.observe(document.body, { childList: true, subtree: true });
   }
 
   /**

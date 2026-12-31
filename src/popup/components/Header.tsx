@@ -6,7 +6,7 @@ export default function Header() {
       <div className="flex items-center gap-3">
         <div className="w-10 h-10 bg-white/20 rounded-lg flex items-center justify-center">
           <svg viewBox="0 0 24 24" className="w-6 h-6" fill="currentColor">
-            <path d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z" />
+            <path fillRule="evenodd" d="M7.2 2h9.6A2.2 2.2 0 0 1 19 4.200v16.600a1 1 0 0 1-1.550.830L12 18l-5.450 3.630A1 1 0 0 1 5 20.800V4.200A2.200 2.200 0 0 1 7.200 2zM11 5v4.600L9.400 8 8 9.400l4 4 4-4L14.600 8 13 9.600V5z" />
           </svg>
         </div>
         <div>

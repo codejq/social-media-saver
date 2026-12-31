@@ -157,61 +157,17 @@ Open an issue with:
 
 ## Publishing to the Chrome Web Store
 
-The workflow in `.github/workflows/publish.yml` builds the extension, zips `dist/`, and uploads it to the Chrome Web Store using the official Publishing API. It can also publish the new version automatically.
+Every push builds the extension and runs the tests. A push to `main` whose
+`public/manifest.json` has a **higher version** than the store is also uploaded, submitted
+for review and added to the Releases page (`.github/workflows/release.yml`,
+`store/publish.mjs`). It goes live by itself once Google approves it. An older version still
+waiting for review is withdrawn and replaced.
 
-### One-time setup
-
-**1. Create the extension on the Chrome Web Store Developer Dashboard.**
-
-Go to [developer.chrome.com/distribution](https://developer.chrome.com/distribution/), sign in, and click **Add new item**. Upload any valid zip for now — you just need the Extension ID that appears on the item's dashboard page afterwards.
-
-**2. Enable the Chrome Web Store API and create an OAuth client.**
-
-- Open [Google Cloud Console](https://console.cloud.google.com/apis/library), create or select a project.
-- Search for **Chrome Web Store API** and enable it.
-- Go to **Credentials > Create credentials > OAuth 2.0 Client ID**.  Set the application type to **Desktop App**.
-- Download (or copy) the **Client ID** and **Client Secret**.
-
-**3. Obtain a refresh token.**
-
-Open this URL in your browser (replace `YOUR_CLIENT_ID`):
-
-```text
-https://accounts.google.com/o/oauth2/v2/auth?scope=https://www.googleapis.com/auth/chromewebstore&response_type=code&client_id=YOUR_CLIENT_ID&redirect_uri=urn:ietf:wg:oauth:2.0:oob&access_type=offline
-```
-
-Grant consent and copy the **authorisation code** shown on the confirmation page. Exchange it for a refresh token:
-
-```bash
-curl -s -X POST https://accounts.google.com/o/oauth2/token \
-  -d "code=AUTH_CODE" \
-  -d "client_id=YOUR_CLIENT_ID" \
-  -d "client_secret=YOUR_CLIENT_SECRET" \
-  -d "redirect_uri=urn:ietf:wg:oauth:2.0:oob" \
-  -d "grant_type=authorization_code"
-```
-
-The JSON response contains `"refresh_token"` — save it.
-
-**4. Add secrets to the GitHub repository.**
-
-Go to **Settings > Secrets and variables > Actions** and create these four secrets:
-
-| Secret name | Value |
-| --- | --- |
-| `CHROME_EXTENSION_ID` | The Extension ID from the Developer Dashboard |
-| `CHROME_CLIENT_ID` | OAuth Client ID from step 2 |
-| `CHROME_CLIENT_SECRET` | OAuth Client Secret from step 2 |
-| `CHROME_REFRESH_TOKEN` | The refresh token from step 3 |
-
-### How to publish
-
-| Method | What happens |
-| --- | --- |
-| Push a tag (`v1.0.0`) | Builds, uploads, and publishes to **trusted testers** automatically |
-| Run the workflow manually | Go to **Actions > Publish to Chrome Web Store > Run workflow**. Choose whether to upload only (draft) or also publish, and who should see it (trusted testers or everyone) |
-
-The workflow logs the full API response at every step, so failures are easy to diagnose.
+No password or key is stored. To set it up once, run `store/setup-publishing.sh` in
+[Cloud Shell](https://shell.cloud.google.com) and follow what it prints. Until then the
+publish job is skipped. If an upload worked but submitting failed, run the workflow by hand
+with **submit_only**. The listing text, its icon, screenshots and privacy answers are
+changed in the dashboard.
 
 ## License
 
