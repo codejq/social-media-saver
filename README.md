@@ -1,6 +1,6 @@
 # Social Media Saver
 
-A Chrome extension that captures social media posts and either saves them locally or publishes them to your own blog or site. When you browse Facebook, Twitter/X, LinkedIn, or Instagram, a Save button appears on each post. One click captures the text, images, author info, and metadata. The content is stored in your browser's local IndexedDB and, if you have configured a publishing destination, automatically queued for posting to WordPress, Drupal, a Micropub endpoint, or any custom webhook. You can browse, search, and export your saved content at any time from the extension's built-in viewer.
+A Chrome extension that captures social media posts and either saves them locally or publishes them to your own blog or site. When you browse Facebook, Twitter/X, LinkedIn, or Instagram, a Save button appears on each post. One click captures the text, images, author info, and metadata. The content is stored in your browser's local IndexedDB and, if you have configured a publishing destination, automatically queued for posting to Ownbook, WordPress, Drupal, a Micropub endpoint, or any custom webhook. You can browse, search, and export your saved content at any time from the extension's built-in viewer.
 
 ## Why this extension exists
 
@@ -24,8 +24,16 @@ Social media algorithms decide which posts you see and which disappear. Good con
 2. The content script detects posts using platform-specific DOM selectors and injects a Save button next to each post's action row.
 3. When you click Save, the extractor pulls the post text, images, author details, and engagement metrics out of the DOM.
 4. The extracted content is sent to the background service worker via Chrome message passing, which writes it to IndexedDB via Dexie.
-5. If a default publishing destination is configured (WordPress, Drupal, Micropub, or a webhook), the post is automatically added to the publish queue. The queue manager retries on failure and updates the post status once it is live.
+5. If a default publishing destination is configured (Ownbook, WordPress, Drupal, Micropub, or a webhook), the post is automatically added to the publish queue. The queue manager retries on failure and updates the post status once it is live.
 6. You view everything later through the Saved Content page in the extension options.
+
+## Sending to Ownbook
+
+1. On your Ownbook dashboard, under Ownbook Post Copier, press Make a key and copy it. If Ownbook Post Copier already uses a key, use that same one: making a new key turns the old one off.
+2. In this extension's options, open Destinations, press Add Destination and choose Ownbook. Enter your site address and the key, press Test connection, then Save.
+3. The first Ownbook destination becomes the default if there is none yet. Otherwise press the star on it: saved posts go to the default destination only.
+
+Posts arrive as drafts unless Publish right away is on. Each one names the author, quotes the text, has up to 10 pictures, and links to the original, which Ownbook shows as an embed where it can. Videos are not copied, only their still picture and the link. The site ignores a post it already has.
 
 ## Tech Stack
 
@@ -55,7 +63,7 @@ src/
 ├── lib/
 │   ├── storage/         # IndexedDB (Dexie) and chrome.storage wrappers
 │   ├── queue/           # Save-queue manager with retry strategy
-│   ├── publishers/      # Remote-destination publishers (WordPress, Drupal, Micropub, Webhook)
+│   ├── publishers/      # Remote-destination publishers (Ownbook, WordPress, Drupal, Micropub, Webhook)
 │   └── utils/           # Crypto, logging, message-passing, validators
 ├── options/             # Options page (React app)
 │   ├── pages/           # Saved Content, Destinations, Platforms, Advanced, About

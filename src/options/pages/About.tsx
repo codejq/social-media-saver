@@ -55,7 +55,7 @@ export default function AboutPage() {
                 Save posts from Facebook, Twitter/X, LinkedIn, Instagram, and more
               </FeatureItem>
               <FeatureItem>
-                Publish to WordPress, Drupal, or any custom REST API
+                Publish to Ownbook, WordPress, Drupal, or any custom REST API
               </FeatureItem>
               <FeatureItem>
                 Download media (images, videos, GIFs) locally
@@ -98,6 +98,10 @@ export default function AboutPage() {
           </div>
           <div className="card-body">
             <div className="grid grid-cols-2 gap-4 text-sm">
+              <div className="flex items-center gap-2">
+                <span className="w-2 h-2 bg-green-500 rounded-full"></span>
+                <span>Ownbook</span>
+              </div>
               <div className="flex items-center gap-2">
                 <span className="w-2 h-2 bg-green-500 rounded-full"></span>
                 <span>WordPress REST API</span>

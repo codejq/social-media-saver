@@ -5,6 +5,7 @@ import { DrupalJsonApiPublisher } from './drupal-jsonapi';
 import { WebhookPublisher } from './webhook';
 import { MicropubPublisher } from './micropub';
 import { ActivityPubPublisher } from './activitypub';
+import { OwnbookPublisher } from './ownbook';
 
 interface PublisherLike {
   publish(content: ExtractedContent): Promise<PublishResult>;
@@ -17,6 +18,9 @@ interface PublisherLike {
  */
 export function createPublisher(destination: Destination): PublisherLike {
   switch (destination.type) {
+    case 'ownbook':
+      return new OwnbookPublisher(destination);
+
     case 'wordpress-rest':
       return new WordPressRestPublisher(destination);
 

@@ -39,7 +39,7 @@ export function isValidPlatform(platform: string): platform is PlatformType {
  */
 export function isValidDestinationType(type: string): type is DestinationType {
   const validTypes: DestinationType[] = [
-    'wordpress-xmlrpc', 'wordpress-rest', 'drupal-jsonapi', 'micropub',
+    'ownbook', 'wordpress-xmlrpc', 'wordpress-rest', 'drupal-jsonapi', 'micropub',
     'activitypub', 'custom-rest', 'webhook', 'local-indexeddb', 'local-filesystem'
   ];
   return validTypes.includes(type as DestinationType);

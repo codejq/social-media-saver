@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import type { Destination, DestinationType } from '@/types';
+import { OwnbookPublisher } from '@/lib/publishers/ownbook';
 
 export default function DestinationsPage() {
   const [destinations, setDestinations] = useState<Destination[]>([]);
@@ -132,10 +133,12 @@ export default function DestinationsPage() {
             setIsAdding(false);
             setEditingId(null);
           }}
-          onSave={() => {
+          onSave={async (newId) => {
             setIsAdding(false);
             setEditingId(null);
-            loadDestinations();
+            // Saved posts go only to the default destination, so without one nothing would be sent
+            if (newId && !destinations.some((d) => d.isDefault)) await handleSetDefault(newId);
+            else await loadDestinations();
           }}
         />
       )}
@@ -155,6 +158,7 @@ function DestinationCard({
   onSetDefault: () => void;
 }) {
   const typeLabels: Record<DestinationType, string> = {
+    'ownbook': 'Ownbook',
     'wordpress-xmlrpc': 'WordPress (XML-RPC)',
     'wordpress-rest': 'WordPress (REST API)',
     'drupal-jsonapi': 'Drupal (JSON:API)',
@@ -256,7 +260,8 @@ function DestinationModal({
 }: {
   destination?: Destination;
   onClose: () => void;
-  onSave: () => void;
+  /** newId: an Ownbook destination that was just added */
+  onSave: (newId?: string) => void;
 }) {
   const [formData, setFormData] = useState({
     name: destination?.name || '',
@@ -266,8 +271,44 @@ function DestinationModal({
     username: '',
     password: '',
     token: '',
+    publishNow: destination?.config.publishNow ?? false,
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [test, setTest] = useState<{ ok: boolean; message: string } | null>(null);
+  const [isTesting, setIsTesting] = useState(false);
+
+  const isOwnbook = formData.type === 'ownbook';
+  // Saved passwords and keys are not shown again; left empty, they stay as they are
+  const saved = destination?.type === formData.type ? destination.config : undefined;
+  const keepSaved = !!saved && !formData.username && !formData.password && !formData.token;
+
+  const buildConfig = (): Destination['config'] => ({
+    authType: 'none',
+    ...saved,
+    siteUrl: formData.siteUrl.trim(),
+    ...(keepSaved
+      ? {}
+      : {
+          authType:
+            formData.type === 'local-indexeddb' || formData.type === 'local-filesystem'
+              ? ('none' as const)
+              : isOwnbook || formData.token
+                ? ('bearer' as const)
+                : ('basic' as const),
+          username: isOwnbook ? '' : formData.username,
+          password: isOwnbook ? '' : formData.password,
+          token: formData.token.trim(),
+        }),
+    ...(isOwnbook ? { publishNow: formData.publishNow } : {}),
+  });
+
+  const handleTest = async () => {
+    setIsTesting(true);
+    setTest(null);
+    const publisher = new OwnbookPublisher({ config: buildConfig() } as Destination);
+    setTest(await publisher.checkConnection());
+    setIsTesting(false);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -278,15 +319,7 @@ function DestinationModal({
         name: formData.name,
         type: formData.type,
         enabled: formData.enabled,
-        config: {
-          siteUrl: formData.siteUrl,
-          authType: formData.type === 'local-indexeddb' || formData.type === 'local-filesystem'
-            ? 'none' as const
-            : formData.token ? 'bearer' as const : 'basic' as const,
-          username: formData.username,
-          password: formData.password,
-          token: formData.token,
-        },
+        config: buildConfig(),
       };
 
       if (destination) {
@@ -295,10 +328,14 @@ function DestinationModal({
           payload: { id: destination.id, updates: payload },
         });
       } else {
-        await chrome.runtime.sendMessage({
+        const response = await chrome.runtime.sendMessage({
           type: 'ADD_DESTINATION',
           payload,
         });
+        if (isOwnbook && response?.success) {
+          onSave(response.data.id);
+          return;
+        }
       }
 
       onSave();
@@ -327,7 +364,7 @@ function DestinationModal({
               type="text"
               value={formData.name}
               onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-              placeholder="My WordPress Site"
+              placeholder={isOwnbook ? 'My Ownbook' : 'My WordPress Site'}
               required
             />
           </div>
@@ -340,6 +377,7 @@ function DestinationModal({
             >
               <option value="local-indexeddb">Local Storage (IndexedDB)</option>
               <option value="local-filesystem">Local Files</option>
+              <option value="ownbook">Ownbook</option>
               <option value="wordpress-rest">WordPress (REST API)</option>
               <option value="wordpress-xmlrpc">WordPress (XML-RPC)</option>
               <option value="drupal-jsonapi">Drupal (JSON:API)</option>
@@ -362,6 +400,59 @@ function DestinationModal({
                 />
               </div>
 
+              {isOwnbook && (
+                <>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Key</label>
+                    <input
+                      type="password"
+                      value={formData.token}
+                      onChange={(e) => setFormData({ ...formData, token: e.target.value })}
+                      placeholder={saved?.token ? 'Saved. Leave empty to keep it' : 'Paste the key here'}
+                      required={!saved?.token}
+                      autoComplete="off"
+                    />
+                    <p className="text-xs text-gray-500 mt-1">
+                      On your Ownbook dashboard, under Ownbook Post Copier, press Make a key. If
+                      Ownbook Post Copier already uses a key, paste that same one: a new key turns
+                      the old one off.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="flex items-center gap-2 text-sm text-gray-700">
+                      <input
+                        type="checkbox"
+                        checked={formData.publishNow}
+                        onChange={(e) => setFormData({ ...formData, publishNow: e.target.checked })}
+                        style={{ width: 'auto' }}
+                      />
+                      Publish right away
+                    </label>
+                    <p className="text-xs text-gray-500 mt-1">
+                      When off, saved posts wait on your site as drafts.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={handleTest}
+                      className="btn btn-secondary"
+                      disabled={isTesting || !formData.siteUrl || !(formData.token || saved?.token)}
+                    >
+                      {isTesting ? 'Testing...' : 'Test connection'}
+                    </button>
+                    {test && (
+                      <span role="status" className={`text-sm ${test.ok ? 'text-green-600' : 'text-red-600'}`}>
+                        {test.message}
+                      </span>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {!isOwnbook && (<>
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Username</label>
@@ -392,6 +483,7 @@ function DestinationModal({
                   placeholder="Bearer token"
                 />
               </div>
+              </>)}
             </>
           )}
 

@@ -174,7 +174,7 @@ export class QueueManager {
         });
 
         logger.info(`Successfully published post ${item.postId}`);
-        this.notifySuccess(post, result.publishedUrl);
+        this.notifySuccess(post, result);
       } else {
         throw new Error(result.error || 'Unknown publish error');
       }
@@ -320,12 +320,17 @@ export class QueueManager {
   /**
    * Send success notification
    */
-  private notifySuccess(post: SavedPost, publishedUrl?: string): void {
+  private notifySuccess(post: SavedPost, result: PublishResult): void {
+    const { draft, alreadyThere } = result.metadata || {};
     chrome.notifications.create({
       type: 'basic',
       iconUrl: 'assets/icons/icon-128.png',
-      title: 'Content Published',
-      message: `Post from ${post.author.name} has been published successfully.`,
+      title: draft ? 'Saved as a Draft' : alreadyThere ? 'Already on Your Site' : 'Content Published',
+      message: draft
+        ? `Post from ${post.author.name} is on your site as a draft.`
+        : alreadyThere
+          ? `Post from ${post.author.name} was already on your site.`
+          : `Post from ${post.author.name} has been published successfully.`,
     });
   }
 

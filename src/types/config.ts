@@ -4,6 +4,7 @@ import type { PlatformType } from './content';
  * Destination types for publishing
  */
 export type DestinationType =
+  | 'ownbook'
   | 'wordpress-xmlrpc'
   | 'wordpress-rest'
   | 'drupal-jsonapi'
@@ -49,6 +50,8 @@ export interface DestinationConfig {
   postType?: string;
   category?: string;
   tags?: string[];
+  /** Ownbook: publish at once instead of saving a draft */
+  publishNow?: boolean;
 }
 
 /**
